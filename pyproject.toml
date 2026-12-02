@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "livekit-plugins-moses"
+version = "0.1.0"
+description = "Moses realtime speech-to-text (25 European languages) and text-to-speech for LiveKit Agents: hosted in Germany, nothing stored."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Moses AI" }]
+keywords = ["livekit", "agents", "moses", "speech-to-text", "text-to-speech", "stt", "tts", "voice agent",
+            "realtime", "european", "gdpr", "german"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+dependencies = ["livekit-agents>=1.9.0,<2", "aiohttp>=3.9"]
+
+[project.urls]
+Homepage = "https://moses-ai.com/tts_stt/livekit.html"
+Documentation = "https://moses-ai.com/tts_stt/livekit.html"
+Pricing = "https://moses-ai.com/pricing"
+
+[dependency-groups]
+dev = ["pytest", "pytest-asyncio", "ruff"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["livekit"]
+
+[tool.hatch.build.targets.sdist]
+include = ["livekit", "examples", "tests", "README.md", "CHANGELOG.md", "LICENSE", "env.example"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+
+[tool.ruff]
+line-length = 120
