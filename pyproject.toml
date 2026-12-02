@@ -25,6 +25,8 @@ dependencies = ["livekit-agents>=1.9.0,<2", "aiohttp>=3.9"]
 Homepage = "https://moses-ai.com/tts_stt/livekit.html"
 Documentation = "https://moses-ai.com/tts_stt/livekit.html"
 Pricing = "https://moses-ai.com/pricing"
+Repository = "https://github.com/mosesplatform/livekit-plugins-moses"
+Changelog = "https://github.com/mosesplatform/livekit-plugins-moses/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = ["pytest", "pytest-asyncio", "ruff"]
