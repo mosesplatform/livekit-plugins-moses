@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- `moses.STT(ai_detection=True)`: AI speech detection, an add-on billed on top of STT. The STT emits
+  `"ai_speech"` with each verdict (`ai`, `real` or `uncertain`; about every 12 s of speech when streaming);
+  streams keep them in `ai_speech_blocks` and the whole stream's in `ai_speech`; `recognize()` results carry it
+  in `alternatives[0].metadata["ai_speech"]`.
+
 ## 0.1.0
 
 - `moses.STT`: streaming speech-to-text over `wss://moses-ai.com/stt/realtime` (partial and final transcripts,

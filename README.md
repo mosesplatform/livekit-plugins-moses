@@ -45,9 +45,28 @@ session = AgentSession(
 | `endpoint_ms` | server default (300) | The server's own end-of-utterance pause, 100–3000 ms |
 | `interim_results` | `True` | Partial transcripts |
 | `base_url` | `https://moses-ai.com` | |
+| `ai_detection` | `False` | AI speech detection (add-on, billed on top of STT): is the voice AI-generated? See below. |
 
 `stt.update_options(language=..., endpoint_ms=...)` applies to open streams without reconnecting.
 `stt.recognize(buffer)` transcribes a whole recording through the file endpoint.
+
+**AI speech detection.** With `ai_detection=True` the server also judges whether the voice is AI-generated (text
+to speech, voice cloning). The STT emits `"ai_speech"` with each verdict: `"ai"`, `"real"` or `"uncertain"` (the
+audio channel can't be trusted, e.g. a neural codec), plus `p_ai` (0–1) and the `channel` heard (`clean`,
+`phone`, `lossy-wb`, `neural`); when streaming, about every 12 s of speech. `recognize()` results also carry it
+in `alternatives[0].metadata["ai_speech"]`. Calibrated for en, de, fr, es, it, nl and pt, and for phone audio. A
+verdict is a strong signal, not proof: use it to step up verification.
+
+```python
+stt = moses.STT(language="en", ai_detection=True)
+
+@stt.on("ai_speech")
+def on_ai_speech(verdict: dict) -> None:
+    if verdict["verdict"] == "ai":
+        logger.warning("caller's voice looks AI-generated (p_ai %.2f)", verdict["p_ai"])
+```
+
+Details: [API reference](https://moses-ai.com/tts_stt/api.html#stt-detect), prices: [pricing](https://moses-ai.com/pricing/).
 
 ### `moses.TTS`
 

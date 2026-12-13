@@ -6,6 +6,10 @@
 Streaming uses ``wss://moses-ai.com/stt/realtime``: partial transcripts while the user speaks, a final per
 utterance. The agent's turn handling flushes the stream at the end of a turn (``manual_flush``), so the final
 comes at once. ``recognize()`` uses the file endpoint ``/stt/v1/audio/transcriptions``.
+
+With ``ai_detection=True`` (an add-on, billed on top) the server also judges whether the voice is AI-generated:
+the STT emits ``"ai_speech"`` with each verdict (``"ai"``, ``"real"`` or ``"uncertain"``, about every 12 s of
+speech when streaming); ``recognize()`` results carry it in ``alternatives[0].metadata["ai_speech"]``.
 """
 
 from __future__ import annotations
@@ -52,6 +56,7 @@ class _STTOptions:
     endpoint_ms: int | None
     interim_results: bool
     base_url: str
+    ai_detection: bool = False
 
 
 def _check_language(language: str | None) -> str | None:
@@ -73,6 +78,7 @@ class STT(stt.STT):
         interim_results: bool = True,
         base_url: str = DEFAULT_BASE_URL,
         http_session: aiohttp.ClientSession | None = None,
+        ai_detection: bool = False,
     ) -> None:
         """Create a Moses STT (25 European languages, hosted in Germany, nothing stored).
 
@@ -85,6 +91,18 @@ class STT(stt.STT):
             interim_results: Whether to emit partial transcripts.
             base_url: The Moses base URL.
             http_session: An aiohttp session to use instead of the agent's shared one.
+            ai_detection: AI speech detection (an add-on, billed per second on top of STT): whether the voice is
+                AI-generated. Listen with ``stt.on("ai_speech", callback)``; the callback gets a dict with
+                ``verdict`` (``"ai"``, ``"real"`` or ``"uncertain"``), ``p_ai`` and ``channel``.
+
+        Example::
+
+            stt = moses.STT(language="en", ai_detection=True)
+
+            @stt.on("ai_speech")
+            def on_ai_speech(verdict: dict) -> None:
+                if verdict["verdict"] == "ai":
+                    ...  # e.g. step up verification, hand over to a human
         """
         super().__init__(
             capabilities=stt.STTCapabilities(
@@ -100,6 +118,7 @@ class STT(stt.STT):
             endpoint_ms=endpoint_ms,
             interim_results=interim_results,
             base_url=base_url,
+            ai_detection=ai_detection,
         )
         self._session = http_session
         self._streams = weakref.WeakSet[SpeechStream]()
@@ -131,6 +150,8 @@ class STT(stt.STT):
         form.add_field("response_format", "json")
         if lang:
             form.add_field("language", lang)
+        if self._opts.ai_detection:
+            form.add_field("ai_detection", "true")
         try:
             async with self._ensure_session().post(
                 f"{self._opts.base_url.rstrip('/')}/stt/v1/audio/transcriptions",
@@ -148,11 +169,15 @@ class STT(stt.STT):
         except Exception as e:
             raise APIConnectionError(type(e).__name__) from None
 
+        verdict = data.get("ai_speech")
+        if isinstance(verdict, dict):
+            self.emit("ai_speech", verdict)
         return stt.SpeechEvent(
             type=stt.SpeechEventType.FINAL_TRANSCRIPT,
             alternatives=[
                 stt.SpeechData(language=data.get("language") or lang or "", text=data.get("text") or "",
-                               end_time=float(data.get("duration") or 0))
+                               end_time=float(data.get("duration") or 0),
+                               metadata={"ai_speech": verdict} if isinstance(verdict, dict) else None)
             ],
         )
 
@@ -198,6 +223,10 @@ class SpeechStream(stt.SpeechStream):
         self._request_id = ""
         self._speaking = False
         self._audio_s = 0.0
+        #: With ``ai_detection``: the verdicts so far, one per block of about 12 s of speech.
+        self.ai_speech_blocks: list[dict] = []
+        #: With ``ai_detection``: the verdict over the whole stream, once the server sent ``done``.
+        self.ai_speech: dict | None = None
 
     def update_options(
         self,
@@ -224,6 +253,8 @@ class SpeechStream(stt.SpeechStream):
         params = {"sample_rate": SAMPLE_RATE}
         for key, value in self._config_fields().items():
             params[key] = str(value).lower() if isinstance(value, bool) else value
+        if self._opts.ai_detection:
+            params["ai_detection"] = "true"       # only in the address: fixed when the stream opens
         url = ws_url(self._opts.base_url, "/stt/realtime") + "?" + urlencode(params)
         try:
             return await asyncio.wait_for(
@@ -324,7 +355,13 @@ class SpeechStream(stt.SpeechStream):
             logger.debug("revision of utterance %s: %r", event.get("id"), event.get("text"))
         elif kind == "error":
             logger.warning("Moses STT error %s: %s", event.get("code"), event.get("message"))
+        elif kind == "ai_speech":
+            verdict = {k: v for k, v in event.items() if k != "type"}
+            self.ai_speech_blocks.append(verdict)
+            self._stt.emit("ai_speech", verdict)
         elif kind == "done":
+            if isinstance(event.get("ai_speech"), dict):
+                self.ai_speech = event["ai_speech"]
             return True
         return False
 
