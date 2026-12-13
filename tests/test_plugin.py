@@ -45,10 +45,27 @@ class Fake:
                 open_utt = False
                 await ws.send_str(json.dumps({"type": "final", "id": 1, "text": "hallo welt", "start": 0.0,
                                               "end": 0.5, "language": "de"}))
+                if self.query.get("ai_detection") == "true":
+                    await ws.send_str(json.dumps({"type": "ai_speech", "block": 1, "start": 0.0, "end": 0.5,
+                                                  "verdict": "ai", "p_ai": 0.98, "channel": "clean",
+                                                  "language": "de", "calibrated_language": True, "speech_s": 0.5}))
             elif m["type"] == "end":
-                await ws.send_str(json.dumps({"type": "done", "audio_s": audio / 32000}))
+                done = {"type": "done", "audio_s": audio / 32000}
+                if self.query.get("ai_detection") == "true":
+                    done["ai_speech"] = {"verdict": "ai", "p_ai": 0.98, "channel": "clean",
+                                         "calibrated_language": True, "blocks": 1, "speech_s": 0.5}
+                await ws.send_str(json.dumps(done))
                 await ws.close()
         return ws
+
+    async def file(self, request):
+        form = await request.post()
+        self.received.append({k: v for k, v in form.items() if k != "file"})
+        body = {"text": "hallo", "language": "de", "duration": 1.0}
+        if form.get("ai_detection") == "true":
+            body["ai_speech"] = {"verdict": "real", "p_ai": 0.01, "channel": "clean", "calibrated_language": True,
+                                 "blocks": 1, "speech_s": 1.0}
+        return web.json_response(body)
 
     async def tts(self, request):
         self.connections += 1
@@ -69,6 +86,7 @@ async def start(fake):
     app = web.Application()
     app.router.add_get("/stt/realtime", fake.stt)
     app.router.add_get("/tts/realtime", fake.tts)
+    app.router.add_post("/stt/v1/audio/transcriptions", fake.file)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -106,6 +124,47 @@ async def test_stt_stream_flush_gives_final():
     assert fake.query["language"] == "de" and fake.query["sample_rate"] == "16000"
     assert fake.headers["Authorization"] == "Bearer mk_test"
     assert fake.headers["User-Agent"].startswith("livekit-plugins-moses/")
+
+
+@pytest.mark.asyncio
+async def test_stt_ai_detection_stream_and_recognize():
+    fake = Fake()
+    runner, base = await start(fake)
+    seen = []
+    try:
+        async with aiohttp.ClientSession() as session:
+            stt = moses.STT(api_key="mk_test", language="de", base_url=base, http_session=session,
+                            ai_detection=True)
+            stt.on("ai_speech", seen.append)
+            stream = stt.stream()
+            for f in frames():
+                stream.push_frame(f)
+            stream.flush()
+            stream.end_input()
+            [ev async for ev in stream]
+            r = await stt.recognize(frames(5))
+    finally:
+        await runner.cleanup()
+    assert fake.query["ai_detection"] == "true"
+    assert all("ai_detection" not in m for m in fake.received if m.get("type") == "config")
+    assert [v["verdict"] for v in seen] == ["ai", "real"]          # a stream block, then the file
+    assert stream.ai_speech_blocks == seen[:1] and stream.ai_speech["blocks"] == 1
+    assert fake.received[-1]["ai_detection"] == "true"
+    assert r.alternatives[0].metadata["ai_speech"]["verdict"] == "real"
+
+
+@pytest.mark.asyncio
+async def test_stt_without_ai_detection_does_not_ask_for_it():
+    fake = Fake()
+    runner, base = await start(fake)
+    try:
+        async with aiohttp.ClientSession() as session:
+            stt = moses.STT(api_key="mk_test", base_url=base, http_session=session)
+            r = await stt.recognize(frames(5))
+    finally:
+        await runner.cleanup()
+    assert "ai_detection" not in fake.received[-1]
+    assert r.alternatives[0].metadata is None
 
 
 @pytest.mark.asyncio
