@@ -43,8 +43,10 @@ class Fake:
             self.received.append(m)
             if m["type"] == "flush" and open_utt:          # like the server: only an open utterance has a final
                 open_utt = False
-                await ws.send_str(json.dumps({"type": "final", "id": 1, "text": "hallo welt", "start": 0.0,
-                                              "end": 0.5, "language": "de"}))
+                final = {"type": "final", "id": 1, "text": "hallo welt", "start": 0.0, "end": 0.5, "language": "de"}
+                if self.query.get("diarization") == "true":
+                    final.update(speaker="S2", turns=[{"start": 0.0, "end": 0.5, "speaker": "S2"}])
+                await ws.send_str(json.dumps(final))
                 if self.query.get("ai_detection") == "true":
                     await ws.send_str(json.dumps({"type": "ai_speech", "block": 1, "start": 0.0, "end": 0.5,
                                                   "verdict": "ai", "p_ai": 0.98, "channel": "clean",
@@ -54,6 +56,8 @@ class Fake:
                 if self.query.get("ai_detection") == "true":
                     done["ai_speech"] = {"verdict": "ai", "p_ai": 0.98, "channel": "clean",
                                          "calibrated_language": True, "blocks": 1, "speech_s": 0.5}
+                if self.query.get("diarization") == "true":
+                    done["speakers"] = [{"speaker": "S2", "speech_s": 0.5}]
                 await ws.send_str(json.dumps(done))
                 await ws.close()
         return ws
@@ -65,6 +69,8 @@ class Fake:
         if form.get("ai_detection") == "true":
             body["ai_speech"] = {"verdict": "real", "p_ai": 0.01, "channel": "clean", "calibrated_language": True,
                                  "blocks": 1, "speech_s": 1.0}
+        if form.get("diarization") == "true":
+            body["speakers"] = [{"speaker": "S1", "speech_s": 0.3}, {"speaker": "S2", "speech_s": 0.6}]
         return web.json_response(body)
 
     async def tts(self, request):
@@ -154,6 +160,34 @@ async def test_stt_ai_detection_stream_and_recognize():
 
 
 @pytest.mark.asyncio
+async def test_stt_diarization_stream_and_recognize():
+    fake = Fake()
+    runner, base = await start(fake)
+    try:
+        async with aiohttp.ClientSession() as session:
+            stt = moses.STT(api_key="mk_test", base_url=base, http_session=session, diarization=True,
+                            max_speakers=3)
+            assert stt.capabilities.diarization
+            stream = stt.stream()
+            for f in frames():
+                stream.push_frame(f)
+            stream.flush()
+            stream.end_input()
+            events = [ev async for ev in stream]
+            r = await stt.recognize(frames(5))
+    finally:
+        await runner.cleanup()
+    assert fake.query["diarization"] == "true" and fake.query["max_speakers"] == "3"
+    final = next(e for e in events if e.type == agents_stt.SpeechEventType.FINAL_TRANSCRIPT).alternatives[0]
+    assert final.speaker_id == "S2" and final.metadata["turns"][0]["speaker"] == "S2"
+    assert stream.speakers == [{"speaker": "S2", "speech_s": 0.5}]
+    assert fake.received[-1]["diarization"] == "true"
+    assert r.alternatives[0].speaker_id == "S2" and len(r.alternatives[0].metadata["speakers"]) == 2
+    with pytest.raises(ValueError):
+        moses.STT(api_key="mk_test", diarization=True, max_speakers=0)
+
+
+@pytest.mark.asyncio
 async def test_stt_without_ai_detection_does_not_ask_for_it():
     fake = Fake()
     runner, base = await start(fake)
@@ -163,8 +197,8 @@ async def test_stt_without_ai_detection_does_not_ask_for_it():
             r = await stt.recognize(frames(5))
     finally:
         await runner.cleanup()
-    assert "ai_detection" not in fake.received[-1]
-    assert r.alternatives[0].metadata is None
+    assert "ai_detection" not in fake.received[-1] and "diarization" not in fake.received[-1]
+    assert r.alternatives[0].metadata is None and r.alternatives[0].speaker_id is None
 
 
 @pytest.mark.asyncio
