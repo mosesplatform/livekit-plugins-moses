@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "livekit-plugins-moses"
-version = "0.2.0"
+version = "0.3.0"
 description = "Moses realtime speech-to-text (25 European languages) and text-to-speech for LiveKit Agents: hosted in Germany, nothing stored."
 readme = "README.md"
 license = "Apache-2.0"

@@ -10,6 +10,9 @@ comes at once. ``recognize()`` uses the file endpoint ``/stt/v1/audio/transcript
 With ``ai_detection=True`` (an add-on, billed on top) the server also judges whether the voice is AI-generated:
 the STT emits ``"ai_speech"`` with each verdict (``"ai"``, ``"real"`` or ``"uncertain"``, about every 12 s of
 speech when streaming); ``recognize()`` results carry it in ``alternatives[0].metadata["ai_speech"]``.
+
+With ``diarization=True`` (an add-on, billed on top) every final transcript carries ``speaker_id`` (``"S1"``,
+``"S2"``, ... in the order people first speak, valid within one stream), and ``metadata["turns"]``: who spoke when.
 """
 
 from __future__ import annotations
@@ -57,6 +60,8 @@ class _STTOptions:
     interim_results: bool
     base_url: str
     ai_detection: bool = False
+    diarization: bool = False
+    max_speakers: int | None = None
 
 
 def _check_language(language: str | None) -> str | None:
@@ -79,6 +84,8 @@ class STT(stt.STT):
         base_url: str = DEFAULT_BASE_URL,
         http_session: aiohttp.ClientSession | None = None,
         ai_detection: bool = False,
+        diarization: bool = False,
+        max_speakers: int | None = None,
     ) -> None:
         """Create a Moses STT (25 European languages, hosted in Germany, nothing stored).
 
@@ -103,13 +110,21 @@ class STT(stt.STT):
             def on_ai_speech(verdict: dict) -> None:
                 if verdict["verdict"] == "ai":
                     ...  # e.g. step up verification, hand over to a human
+
+            diarization: Speaker labels (an add-on, billed per second on top of STT): each final transcript gets
+                ``speaker_id`` (``"S1"``, ``"S2"``, ...) without extra delay; ``metadata["turns"]`` says who spoke
+                when within it. Fixed when a stream opens.
+            max_speakers: With ``diarization``: at most this many speakers (1-20) in a stream.
         """
+        if max_speakers is not None and not 1 <= max_speakers <= 20:
+            raise ValueError("max_speakers must be 1-20")
         super().__init__(
             capabilities=stt.STTCapabilities(
                 streaming=True,
                 interim_results=interim_results,
                 manual_flush=True,
                 offline_recognize=True,
+                diarization=diarization,
             )
         )
         self._api_key = resolve_api_key(api_key)
@@ -119,6 +134,8 @@ class STT(stt.STT):
             interim_results=interim_results,
             base_url=base_url,
             ai_detection=ai_detection,
+            diarization=diarization,
+            max_speakers=max_speakers,
         )
         self._session = http_session
         self._streams = weakref.WeakSet[SpeechStream]()
@@ -152,6 +169,8 @@ class STT(stt.STT):
             form.add_field("language", lang)
         if self._opts.ai_detection:
             form.add_field("ai_detection", "true")
+        if self._opts.diarization:
+            form.add_field("diarization", "true")
         try:
             async with self._ensure_session().post(
                 f"{self._opts.base_url.rstrip('/')}/stt/v1/audio/transcriptions",
@@ -172,12 +191,19 @@ class STT(stt.STT):
         verdict = data.get("ai_speech")
         if isinstance(verdict, dict):
             self.emit("ai_speech", verdict)
+        meta: dict = {}
+        if isinstance(verdict, dict):
+            meta["ai_speech"] = verdict
+        speakers = data.get("speakers")
+        if isinstance(speakers, list):
+            meta["speakers"] = speakers
+        top = max(speakers, key=lambda x: x.get("speech_s") or 0)["speaker"] if speakers else None
         return stt.SpeechEvent(
             type=stt.SpeechEventType.FINAL_TRANSCRIPT,
             alternatives=[
                 stt.SpeechData(language=data.get("language") or lang or "", text=data.get("text") or "",
-                               end_time=float(data.get("duration") or 0),
-                               metadata={"ai_speech": verdict} if isinstance(verdict, dict) else None)
+                               end_time=float(data.get("duration") or 0), speaker_id=top,
+                               metadata=meta or None)
             ],
         )
 
@@ -227,6 +253,8 @@ class SpeechStream(stt.SpeechStream):
         self.ai_speech_blocks: list[dict] = []
         #: With ``ai_detection``: the verdict over the whole stream, once the server sent ``done``.
         self.ai_speech: dict | None = None
+        #: With ``diarization``: each speaker's speech time (``[{"speaker", "speech_s"}]``), once ``done`` came.
+        self.speakers: list[dict] | None = None
 
     def update_options(
         self,
@@ -255,6 +283,10 @@ class SpeechStream(stt.SpeechStream):
             params[key] = str(value).lower() if isinstance(value, bool) else value
         if self._opts.ai_detection:
             params["ai_detection"] = "true"       # only in the address: fixed when the stream opens
+        if self._opts.diarization:
+            params["diarization"] = "true"        # the same
+            if self._opts.max_speakers:
+                params["max_speakers"] = int(self._opts.max_speakers)
         url = ws_url(self._opts.base_url, "/stt/realtime") + "?" + urlencode(params)
         try:
             return await asyncio.wait_for(
@@ -362,6 +394,8 @@ class SpeechStream(stt.SpeechStream):
         elif kind == "done":
             if isinstance(event.get("ai_speech"), dict):
                 self.ai_speech = event["ai_speech"]
+            if isinstance(event.get("speakers"), list):
+                self.speakers = event["speakers"]
             return True
         return False
 
@@ -374,6 +408,8 @@ class SpeechStream(stt.SpeechStream):
             start_time=start + self.start_time_offset if end else 0.0,
             end_time=end + self.start_time_offset if end else 0.0,
             confidence=1.0,
+            speaker_id=event.get("speaker"),
+            metadata={"turns": event["turns"]} if event.get("turns") else None,
         )
 
     def _report_usage(self) -> None:

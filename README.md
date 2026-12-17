@@ -46,6 +46,8 @@ session = AgentSession(
 | `interim_results` | `True` | Partial transcripts |
 | `base_url` | `https://moses-ai.com` | |
 | `ai_detection` | `False` | AI speech detection (add-on, billed on top of STT): is the voice AI-generated? See below. |
+| `diarization` | `False` | Speaker labels (add-on, billed on top of STT): who spoke when. See below. |
+| `max_speakers` | `None` (20) | With `diarization`: at most this many speakers, 1–20 |
 
 `stt.update_options(language=..., endpoint_ms=...)` applies to open streams without reconnecting.
 `stt.recognize(buffer)` transcribes a whole recording through the file endpoint.
@@ -67,6 +69,20 @@ def on_ai_speech(verdict: dict) -> None:
 ```
 
 Details: [API reference](https://moses-ai.com/tts_stt/api.html#stt-detect), prices: [pricing](https://moses-ai.com/pricing/).
+
+**Diarization.** With `diarization=True` every final transcript carries `speaker_id`: `"S1"`, `"S2"`, … in the
+order people first speak, valid within one stream. It comes with the final, without extra delay, and
+`metadata["turns"]` says who spoke when within it. The STT declares `capabilities.diarization`, so LiveKit's own
+multi-speaker handling can use it. After the stream, `stream.speakers` holds each speaker's speech time.
+`recognize()` sets `speaker_id` to the speaker who spoke most and `metadata["speakers"]` to all of them.
+
+```python
+stt = moses.STT(language="en", diarization=True)
+# in a transcription node or event handler:
+#   ev.alternatives[0].speaker_id -> "S1", "S2", ...
+```
+
+Details: [API reference](https://moses-ai.com/tts_stt/api.html#stt-diarize), prices: [pricing](https://moses-ai.com/pricing/).
 
 ### `moses.TTS`
 
@@ -110,7 +126,7 @@ Measured from Germany, network included:
 
 ## Compatibility
 
-Tested with LiveKit Agents 1.9.0. Python 3.10+.
+Tested with LiveKit Agents 1.9.0 and 1.9.2. Python 3.10+.
 
 ## Links
 
